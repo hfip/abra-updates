@@ -314,7 +314,7 @@ final class AppStore: ObservableObject {
     ) -> [Category] {
         let key = "\(playlist.id.uuidString)|\(kind.rawValue)"
         guard let order = categoryOrder[key], !order.isEmpty else { return categories }
-        let indexByID = Dictionary(uniqueKeysWithValues: order.enumerated().map { ($1, $0) })
+        let indexByID = Dictionary(order.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
         return categories.sorted {
             (indexByID[$0.id] ?? Int.max) < (indexByID[$1.id] ?? Int.max)
         }
@@ -327,7 +327,7 @@ final class AppStore: ObservableObject {
     ) -> [Channel] {
         let key = "\(playlist.id.uuidString)|\(categoryID)"
         guard let order = channelOrder[key], !order.isEmpty else { return list }
-        let indexByID = Dictionary(uniqueKeysWithValues: order.enumerated().map { ($1, $0) })
+        let indexByID = Dictionary(order.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
         return list.sorted {
             (indexByID[$0.id] ?? Int.max) < (indexByID[$1.id] ?? Int.max)
         }

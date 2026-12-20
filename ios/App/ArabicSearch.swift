@@ -35,7 +35,7 @@ enum ArabicSearch {
     static func matches(normalizedName: String, normalizedQuery: String) -> Bool {
         if normalizedQuery.isEmpty { return true }
         for word in normalizedQuery.split(separator: " ") {
-            if !normalizedName.contains(word) { return false }
+            if !normalizedName.contains(String(word)) { return false }
         }
         return true
     }

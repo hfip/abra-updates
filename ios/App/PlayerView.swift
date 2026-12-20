@@ -2,6 +2,7 @@ import AVFoundation
 import AVKit
 import MediaPlayer
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 enum AspectMode: String, CaseIterable, Identifiable {

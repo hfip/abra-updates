@@ -1,3 +1,4 @@
+import CoreFoundation
 import Foundation
 
 /// محلل M3U/M3U8: EXTINF مع tvg-logo وgroup-title وtvg-id.
@@ -97,8 +98,11 @@ enum M3UParser {
         if let text = String(data: data, encoding: .utf8) {
             return text
         }
-        // بعض القوائم بترميز ويندوز عربي قديم.
-        if let text = String(data: data, encoding: .windowsCP1256) {
+        // بعض القوائم بترميز ويندوز عربي قديم (Windows-1256).
+        let windowsArabic = String.Encoding(
+            rawValue: CFStringConvertEncodingToNSStringEncoding(
+                CFStringEncoding(CFStringEncodings.windowsArabic.rawValue)))
+        if let text = String(data: data, encoding: windowsArabic) {
             return text
         }
         throw PlaylistError.badResponse
