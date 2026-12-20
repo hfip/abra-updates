@@ -96,7 +96,7 @@ struct SettingsView: View {
 
             Section("حول") {
                 LabeledContent("التطبيق", value: "أبرا OwnTV")
-                LabeledContent("الإصدار", value: "1.0.0 (1)")
+                LabeledContent("الإصدار", value: "1.0.1 (2)")
                 Text("مشغّل لقوائمك وإضافاتك أنت فقط: لا قنوات ولا قوائم ولا مصادر محتوى مدمجة. مبني على فكرة OwnTV مفتوح المصدر وتعديلات أبرا، ويوزَّع برخصة GPL-3.0؛ مكتبات VLC برخصتها LGPL.")
                     .font(.subheadline)
                     .foregroundColor(Theme.textSecondary)

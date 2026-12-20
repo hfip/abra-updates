@@ -99,10 +99,10 @@ struct LiveView: View {
                 retry: { store.selectedTab = 4 }
             )
             Spacer()
-        } else if store.libraryState == .loading {
+        } else if store.libraryState == .loading && store.liveCategories.isEmpty && displayedChannels.isEmpty {
             LoadingView(title: "جارٍ تحميل القنوات…")
             Spacer()
-        } else if case .failed(let message) = store.libraryState {
+        } else if case .failed(let message) = store.libraryState, displayedChannels.isEmpty {
             StateView(
                 icon: "exclamationmark.triangle.fill",
                 title: "تعذّر تحميل القائمة",
@@ -110,6 +110,9 @@ struct LiveView: View {
                 retryTitle: "إعادة المحاولة",
                 retry: { Task { await store.reloadLibrary() } }
             )
+            Spacer()
+        } else if displayedChannels.isEmpty && store.liveSectionState == .loading {
+            LoadingView(title: "جارٍ تحميل القنوات…")
             Spacer()
         } else if displayedChannels.isEmpty {
             StateView(
@@ -123,6 +126,17 @@ struct LiveView: View {
             )
             Spacer()
         } else {
+            if store.isRefreshingLibrary {
+                HStack(spacing: 8) {
+                    ProgressView()
+                    Text("جارٍ التحديث بالخلفية…")
+                        .font(.caption)
+                        .foregroundColor(Theme.textSecondary)
+                    Spacer()
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 6)
+            }
             ScrollView {
                 LazyVStack(spacing: 4) {
                     ForEach(displayedChannels) { channel in

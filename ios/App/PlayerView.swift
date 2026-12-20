@@ -57,6 +57,9 @@ struct PlayerView: View {
     @State private var lastProgressSave = Date.distantPast
     @State private var controlsTask: Task<Void, Never>?
     @State private var pollTimer: Timer?
+    @State private var loadingTimeoutTask: Task<Void, Never>?
+    @State private var hasStartedPlaying = false
+    @State private var lastObservedTime: Double = 0
 
     @State private var showingCommentary = false
     @State private var showingTracks = false
@@ -70,15 +73,24 @@ struct PlayerView: View {
             ZStack {
                 Color.black.ignoresSafeArea()
                 videoSurface(in: geo.size)
+                // طبقة لمس شفافة فوق سطح الفيديو (الذي يبتلع اللمس)
+                // وتحت عناصر التحكم، حتى يعمل إظهار/إخفاء التحكم دائماً.
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture { toggleControls() }
                 if isBuffering && errorMessage == nil {
                     VStack(spacing: 10) {
                         ProgressView()
                             .tint(.white)
                             .scaleEffect(1.4)
                         Text("جارٍ التحميل…")
-                            .foregroundColor(.white.opacity(0.8))
+                            .foregroundColor(.white.opacity(0.85))
                             .font(.subheadline)
+                        Text("الإغلاق وتبديل المحرك متاحان من عناصر التحكم")
+                            .foregroundColor(.white.opacity(0.6))
+                            .font(.caption)
                     }
+                    .allowsHitTesting(false)
                 }
                 if let errorMessage {
                     errorOverlay(errorMessage)
@@ -87,16 +99,12 @@ struct PlayerView: View {
                     miniOverlay(in: geo.size)
                 }
                 if showControls {
-                    controlsOverlay
+                    controlsOverlay(size: geo.size, safeArea: geo.safeAreaInsets)
                 }
                 if commentary.isActive {
                     commentaryBar
+                        .padding(.bottom, geo.safeAreaInsets.bottom)
                 }
-            }
-            .contentShape(Rectangle())
-            .onTapGesture {
-                withAnimation { showControls.toggle() }
-                scheduleControlsHide()
             }
         }
         .background(Color.black)
@@ -167,15 +175,19 @@ struct PlayerView: View {
 
     // MARK: عناصر التحكم
 
-    private var controlsOverlay: some View {
+    private func controlsOverlay(size: CGSize, safeArea: EdgeInsets) -> some View {
         VStack(spacing: 0) {
             topBar
-            Spacer()
-            bottomControls
+            Spacer(minLength: 0)
+            bottomControls(isLandscapeLayout: size.width > size.height)
         }
+        .padding(.top, safeArea.top)
+        .padding(.bottom, safeArea.bottom)
+        .padding(.leading, safeArea.leading)
+        .padding(.trailing, safeArea.trailing)
         .background(
             LinearGradient(
-                colors: [.black.opacity(0.65), .clear, .clear, .black.opacity(0.75)],
+                colors: [.black.opacity(0.65), .clear, .clear, .black.opacity(0.78)],
                 startPoint: .top,
                 endPoint: .bottom
             )
@@ -184,18 +196,31 @@ struct PlayerView: View {
         )
     }
 
+    /// زر أيقونة ثابت الحجم بهدف لمس ٤٤ نقطة على الأقل.
+    private func iconButton(
+        _ systemName: String,
+        tint: Color = .white,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: 19, weight: .semibold))
+                .foregroundColor(tint)
+                .frame(width: 44, height: 44)
+                .background(Color.white.opacity(0.14))
+                .clipShape(Circle())
+        }
+        .buttonStyle(.plain)
+    }
+
     private var topBar: some View {
-        HStack(spacing: 14) {
-            Button {
-                dismiss()
-            } label: {
-                Image(systemName: "chevron.down.circle.fill")
-                    .font(.title2)
-            }
+        HStack(spacing: 8) {
+            iconButton("chevron.down") { dismiss() }
             VStack(alignment: .leading, spacing: 2) {
                 Text(item.title)
                     .font(.headline)
                     .lineLimit(1)
+                    .truncationMode(.tail)
                 if item.isLive {
                     HStack(spacing: 6) {
                         Text("مباشر")
@@ -208,142 +233,46 @@ struct PlayerView: View {
                             Text(now.title)
                                 .font(.caption)
                                 .lineLimit(1)
+                                .truncationMode(.tail)
                         }
                     }
                 } else if !item.ref.subtitle.isEmpty {
                     Text(item.ref.subtitle)
                         .font(.caption)
                         .foregroundColor(.white.opacity(0.75))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
                 }
             }
-            Spacer()
-            Button {
+            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+            .layoutPriority(1)
+            iconButton(
+                store.isFavorite(key: item.ref.stableKey) ? "star.fill" : "star",
+                tint: Theme.amber
+            ) {
                 store.toggleFavorite(ref: item.ref)
-            } label: {
-                Image(systemName: store.isFavorite(key: item.ref.stableKey) ? "star.fill" : "star")
-                    .foregroundColor(Theme.amber)
             }
             if engine == .apple {
-                Button {
-                    avSurface?.startPiP()
-                } label: {
-                    Image(systemName: "pip.enter")
-                }
+                iconButton("pip.enter") { avSurface?.startPiP() }
             }
-            Button {
+            iconButton(isLandscape ? "rectangle.portrait" : "rectangle.landscape.rotate") {
                 toggleOrientation()
-            } label: {
-                Image(systemName: isLandscape ? "rectangle.portrait" : "rectangle.landscape.rotate")
             }
         }
         .foregroundColor(.white)
-        .padding(.horizontal, 16)
-        .padding(.top, 12)
+        .padding(.horizontal, 12)
+        .padding(.top, 8)
     }
 
-    private var bottomControls: some View {
-        VStack(spacing: 12) {
-            if !item.isLive && duration > 0 {
-                HStack(spacing: 10) {
-                    Text(formatTime(currentTime))
-                        .font(.caption.monospacedDigit())
-                    Slider(
-                        value: Binding(
-                            get: { min(currentTime, duration) },
-                            set: { currentTime = $0 }
-                        ),
-                        in: 0...max(duration, 1),
-                        onEditingChanged: { editing in
-                            if !editing {
-                                seek(to: currentTime)
-                            }
-                        }
-                    )
-                    .tint(Theme.accent)
-                    Text(formatTime(duration))
-                        .font(.caption.monospacedDigit())
-                }
-                .foregroundColor(.white)
+    private func bottomControls(isLandscapeLayout: Bool) -> some View {
+        VStack(spacing: 8) {
+            if !item.isLive {
+                seekRow
             }
-
-            HStack(spacing: 18) {
-                Button {
-                    togglePlay()
-                } label: {
-                    Image(systemName: isPlaying ? "pause.circle.fill" : "play.circle.fill")
-                        .font(.system(size: 44))
-                }
-                if !item.isLive {
-                    Button {
-                        seek(to: max(currentTime - 10, 0))
-                    } label: {
-                        Image(systemName: "gobackward.10")
-                            .font(.title3)
-                    }
-                    Button {
-                        seek(to: min(currentTime + 10, duration))
-                    } label: {
-                        Image(systemName: "goforward.10")
-                            .font(.title3)
-                    }
-                    Menu {
-                        ForEach([Float(0.5), 0.75, 1, 1.25, 1.5, 2], id: \.self) { value in
-                            Button {
-                                setRate(value)
-                            } label: {
-                                if rate == value {
-                                    Label("\(value, specifier: "%.2g")×", systemImage: "checkmark")
-                                } else {
-                                    Text("\(value, specifier: "%.2g")×")
-                                }
-                            }
-                        }
-                    } label: {
-                        Text("\(rate, specifier: "%.2g")×")
-                            .font(.subheadline.bold())
-                    }
-                }
-                Spacer()
-                engineMenu
-                Menu {
-                    ForEach(AspectMode.allCases) { mode in
-                        Button {
-                            aspect = mode
-                        } label: {
-                            if aspect == mode {
-                                Label(mode.title, systemImage: "checkmark")
-                            } else {
-                                Text(mode.title)
-                            }
-                        }
-                    }
-                } label: {
-                    Image(systemName: "aspectratio")
-                }
-                Button {
-                    showingTracks = true
-                } label: {
-                    Image(systemName: "captions.bubble")
-                }
-                Button {
-                    showingFive = true
-                } label: {
-                    Image(systemName: "5.square")
-                }
-                Button {
-                    showingCommentary = true
-                } label: {
-                    Label("التعليق", systemImage: "mic.fill")
-                        .font(.subheadline.bold())
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(commentary.isActive ? Theme.amber : Theme.accent)
-                        .foregroundColor(.black)
-                        .clipShape(Capsule())
-                }
+            primaryRow(isLandscapeLayout: isLandscapeLayout)
+            if !isLandscapeLayout {
+                secondaryRow
             }
-            .foregroundColor(.white)
-
             if item.isLive {
                 audioDelayControls
             }
@@ -351,11 +280,155 @@ struct PlayerView: View {
                 Text("التالي \(formatClock(next.start)): \(next.title)")
                     .font(.caption)
                     .foregroundColor(.white.opacity(0.75))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.bottom, commentary.isActive ? 118 : 16)
+        .padding(.horizontal, 12)
+        .padding(.bottom, commentary.isActive ? 215 : 10)
+    }
+
+    private var seekRow: some View {
+        HStack(spacing: 8) {
+            Text(formatTime(currentTime))
+                .font(.caption.monospacedDigit())
+                .frame(width: 52, alignment: .leading)
+            Slider(
+                value: Binding(
+                    get: { min(currentTime, max(duration, 0)) },
+                    set: { currentTime = $0 }
+                ),
+                in: 0...max(duration, 1),
+                onEditingChanged: { editing in
+                    if !editing {
+                        seek(to: currentTime)
+                    }
+                }
+            )
+            .tint(Theme.accent)
+            .disabled(duration <= 0)
+            Text(formatTime(duration))
+                .font(.caption.monospacedDigit())
+                .frame(width: 52, alignment: .trailing)
+        }
+        .foregroundColor(.white)
+    }
+
+    private func primaryRow(isLandscapeLayout: Bool) -> some View {
+        HStack(spacing: 6) {
+            Button {
+                togglePlay()
+            } label: {
+                Image(systemName: isPlaying ? "pause.circle.fill" : "play.circle.fill")
+                    .font(.system(size: 44))
+                    .frame(width: 48, height: 48)
+            }
+            .buttonStyle(.plain)
+            if !item.isLive {
+                iconButton("gobackward.10") {
+                    seek(to: max(currentTime - 10, 0))
+                }
+                iconButton("goforward.10") {
+                    seek(to: min(currentTime + 10, duration))
+                }
+                if isLandscapeLayout {
+                    rateMenu
+                }
+            }
+            if isLandscapeLayout {
+                aspectMenu
+                iconButton("captions.bubble") { showingTracks = true }
+                iconButton("5.square") { showingFive = true }
+            }
+            Spacer(minLength: 4)
+            engineMenu
+            commentaryButton
+        }
+        .foregroundColor(.white)
+    }
+
+    private var secondaryRow: some View {
+        HStack(spacing: 8) {
+            if !item.isLive {
+                rateMenu
+            }
+            aspectMenu
+            iconButton("captions.bubble") { showingTracks = true }
+            iconButton("5.square") { showingFive = true }
+            Spacer(minLength: 4)
+            if isBuffering {
+                HStack(spacing: 6) {
+                    ProgressView()
+                        .tint(.white)
+                        .controlSize(.small)
+                    Text("جارٍ التحميل…")
+                        .font(.caption)
+                        .foregroundColor(.white.opacity(0.8))
+                }
+            }
+        }
+        .foregroundColor(.white)
+    }
+
+    private var commentaryButton: some View {
+        Button {
+            showingCommentary = true
+        } label: {
+            Label("التعليق", systemImage: "mic.fill")
+                .font(.subheadline.bold())
+                .lineLimit(1)
+                .frame(width: 104, height: 44)
+                .background(commentary.isActive ? Theme.amber : Theme.accent)
+                .foregroundColor(.black)
+                .clipShape(Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var rateMenu: some View {
+        Menu {
+            ForEach([Float(0.5), 0.75, 1, 1.25, 1.5, 2], id: \.self) { value in
+                Button {
+                    setRate(value)
+                } label: {
+                    if rate == value {
+                        Label("\(value, specifier: "%.2g")×", systemImage: "checkmark")
+                    } else {
+                        Text("\(value, specifier: "%.2g")×")
+                    }
+                }
+            }
+        } label: {
+            Text("\(rate, specifier: "%.2g")×")
+                .font(.subheadline.bold())
+                .lineLimit(1)
+                .frame(width: 48, height: 44)
+                .background(Color.white.opacity(0.14))
+                .clipShape(Capsule())
+        }
+    }
+
+    private var aspectMenu: some View {
+        Menu {
+            ForEach(AspectMode.allCases) { mode in
+                Button {
+                    aspect = mode
+                } label: {
+                    if aspect == mode {
+                        Label(mode.title, systemImage: "checkmark")
+                    } else {
+                        Text(mode.title)
+                    }
+                }
+            }
+        } label: {
+            Image(systemName: "aspectratio")
+                .font(.system(size: 19, weight: .semibold))
+                .frame(width: 44, height: 44)
+                .background(Color.white.opacity(0.14))
+                .clipShape(Circle())
+        }
     }
 
     private var engineMenu: some View {
@@ -374,48 +447,53 @@ struct PlayerView: View {
         } label: {
             Text(engine.title)
                 .font(.caption.bold())
-                .padding(.horizontal, 8)
-                .padding(.vertical, 5)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .frame(width: 72, height: 44)
                 .background(Color.white.opacity(0.18))
                 .clipShape(Capsule())
         }
     }
 
     private var audioDelayControls: some View {
-        HStack(spacing: 10) {
-            Text("تأخير صوت القناة")
-                .font(.caption.bold())
-            Button("+٥ ثوانٍ") {
-                setAudioDelay(audioDelay + 5)
-            }
-            .buttonStyle(.bordered)
-            .tint(Theme.accent)
-            Button("−٠٫٥") {
-                setAudioDelay(audioDelay - 0.5)
-            }
-            .buttonStyle(.bordered)
-            Button("+٠٫٥") {
-                setAudioDelay(audioDelay + 0.5)
-            }
-            .buttonStyle(.bordered)
-            Text("\(audioDelay, specifier: "%.1f") ث")
-                .font(.caption.monospacedDigit())
-                .foregroundColor(Theme.amber)
-            if audioDelay != 0 {
-                Button("تصفير") {
-                    setAudioDelay(0)
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                Text("تأخير صوت القناة")
+                    .font(.caption.bold())
+                    .fixedSize()
+                Button("+٥ ثوانٍ") {
+                    setAudioDelay(audioDelay + 5)
                 }
                 .buttonStyle(.bordered)
+                .tint(Theme.accent)
+                Button("−٠٫٥") {
+                    setAudioDelay(audioDelay - 0.5)
+                }
+                .buttonStyle(.bordered)
+                Button("+٠٫٥") {
+                    setAudioDelay(audioDelay + 0.5)
+                }
+                .buttonStyle(.bordered)
+                Text("\(audioDelay, specifier: "%.1f") ث")
+                    .font(.caption.monospacedDigit())
+                    .foregroundColor(Theme.amber)
+                    .fixedSize()
+                if audioDelay != 0 {
+                    Button("تصفير") {
+                        setAudioDelay(0)
+                    }
+                    .buttonStyle(.bordered)
+                }
+                if engine == .apple {
+                    Text("تأخير الصوت يعمل بمحرك VLC")
+                        .font(.caption2)
+                        .foregroundColor(.white.opacity(0.7))
+                        .fixedSize()
+                }
             }
-            if engine == .apple {
-                Text("تأخير الصوت يعمل بمحرك VLC")
-                    .font(.caption2)
-                    .foregroundColor(.white.opacity(0.7))
-            }
-            Spacer()
+            .foregroundColor(.white)
+            .font(.caption)
         }
-        .foregroundColor(.white)
-        .font(.caption)
     }
 
     // MARK: شريط التعليق
@@ -465,7 +543,14 @@ struct PlayerView: View {
                             .font(.title2)
                     }
                 }
-                HStack(spacing: 8) {
+                LazyVGrid(
+                    columns: [
+                        GridItem(.flexible(), spacing: 8),
+                        GridItem(.flexible(), spacing: 8),
+                        GridItem(.flexible(), spacing: 8)
+                    ],
+                    spacing: 8
+                ) {
                     shiftButton("تأخير 10", seconds: 10)
                     shiftButton("تأخير 5", seconds: 5)
                     shiftButton("تأخير 1", seconds: 1)
@@ -537,7 +622,7 @@ struct PlayerView: View {
         }
         .buttonStyle(.bordered)
         .font(.caption)
-        .frame(maxWidth: .infinity)
+        .frame(maxWidth: .infinity, minHeight: 36)
     }
 
     private var balancePairKey: String? {
@@ -548,13 +633,14 @@ struct PlayerView: View {
     // MARK: المصغّرة (قنواتي الخمس)
 
     private func miniOverlay(in size: CGSize) -> some View {
-        VStack {
+        let miniWidth = min(190, max(size.width - 24, 120))
+        return VStack {
             HStack {
                 Spacer()
                 VStack(spacing: 4) {
                     ZStack(alignment: .topTrailing) {
                         VLCVideoSurface(wrapper: miniVLC)
-                            .frame(width: 190, height: 107)
+                            .frame(width: miniWidth, height: miniWidth * 9 / 16)
                             .background(Color.black)
                             .clipShape(RoundedRectangle(cornerRadius: 12))
                             .overlay(
@@ -589,12 +675,12 @@ struct PlayerView: View {
                         .font(.caption2.bold())
                         .foregroundColor(Theme.accent)
                     }
-                    .frame(width: 190)
+                    .frame(width: miniWidth)
                     if let miniError {
                         Text(miniError)
                             .font(.caption2)
                             .foregroundColor(Theme.danger)
-                            .frame(width: 190, alignment: .leading)
+                            .frame(width: miniWidth, alignment: .leading)
                     }
                 }
                 .padding(.top, 64)
@@ -763,21 +849,25 @@ struct PlayerView: View {
                 .font(.subheadline)
                 .foregroundColor(.white.opacity(0.8))
                 .multilineTextAlignment(.center)
-            HStack(spacing: 12) {
+            VStack(spacing: 10) {
                 Button("إعادة المحاولة") {
                     loadCurrentEngine(seekTo: item.isLive ? nil : currentTime)
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(Theme.accent)
+                .frame(maxWidth: .infinity, minHeight: 44)
                 Button(engine == .vlc ? "جرّب مشغّل آبل" : "جرّب VLC") {
                     switchEngine(engine == .vlc ? .apple : .vlc)
                 }
                 .buttonStyle(.bordered)
                 .tint(.white)
+                .frame(maxWidth: .infinity, minHeight: 44)
                 Button("إغلاق") { dismiss() }
                     .buttonStyle(.bordered)
                     .tint(.white)
+                    .frame(maxWidth: .infinity, minHeight: 44)
             }
+            .frame(maxWidth: 320)
         }
         .padding(24)
         .background(Color.black.opacity(0.85))
@@ -811,6 +901,8 @@ struct PlayerView: View {
 
     private func teardown() {
         controlsTask?.cancel()
+        loadingTimeoutTask?.cancel()
+        loadingTimeoutTask = nil
         pollTimer?.invalidate()
         pollTimer = nil
         saveProgress()
@@ -856,7 +948,11 @@ struct PlayerView: View {
     private func loadCurrentEngine(seekTo position: Double?) {
         errorMessage = nil
         isBuffering = true
+        showControls = true
+        hasStartedPlaying = false
+        lastObservedTime = position ?? 0
         pendingSeek = position
+        startLoadingTimeout()
         switch engine {
         case .vlc:
             apple.stop()
@@ -874,6 +970,9 @@ struct PlayerView: View {
     }
 
     private func handleReady() {
+        hasStartedPlaying = true
+        loadingTimeoutTask?.cancel()
+        loadingTimeoutTask = nil
         isBuffering = false
         errorMessage = nil
         if let pendingSeek, pendingSeek > 0, !item.isLive {
@@ -883,11 +982,34 @@ struct PlayerView: View {
         if rate != 1 {
             setRate(rate)
         }
+        scheduleControlsHide()
+    }
+
+    /// مهلة تحميل أولى: لا يبقى المستخدم أمام مؤشر تحميل أبدي.
+    /// بعد ٢٥ ثانية بلا تشغيل فعلي ننتقل لحالة خطأ فيها إعادة
+    /// وتبديل محرك وإغلاق.
+    private func startLoadingTimeout() {
+        loadingTimeoutTask?.cancel()
+        loadingTimeoutTask = Task {
+            try? await Task.sleep(nanoseconds: 25_000_000_000)
+            guard !Task.isCancelled, !hasStartedPlaying, errorMessage == nil else { return }
+            isBuffering = false
+            isPlaying = false
+            showControls = true
+            errorMessage = "طال التحميل دون أن يبدأ التشغيل. جرّب إعادة المحاولة أو المحرك الآخر، وتأكد أن اشتراكك لا يعمل على جهاز آخر باتصال واحد."
+            ProblemLog.shared.log(
+                "مشغّل",
+                "انتهت مهلة التحميل (٢٥ ثانية) بمحرك \(engine.title) من \(item.streamURL.host ?? "مصدر")"
+            )
+        }
     }
 
     private func handleFailure() {
+        loadingTimeoutTask?.cancel()
+        loadingTimeoutTask = nil
         isBuffering = false
         isPlaying = false
+        showControls = true
         errorMessage = "رفض المصدر التشغيل أو انقطع الاتصال. جرّب إعادة المحاولة أو المحرك الآخر، وتأكد أن اشتراكك لا يعمل على جهاز آخر باتصال واحد."
     }
 
@@ -1001,27 +1123,43 @@ struct PlayerView: View {
     }
 
     private func poll() {
+        let observedTime: Double
+        let observedDuration: Double
+        let observedPlaying: Bool
+        let engineBuffering: Bool
         switch engine {
         case .vlc:
-            if vlc.isLoaded {
-                currentTime = vlc.currentTime
-                duration = vlc.duration
-                isPlaying = vlc.isPlaying
-                if vlc.state == .buffering || vlc.state == .opening {
-                    if errorMessage == nil { isBuffering = true }
-                } else if vlc.state == .playing {
-                    isBuffering = false
-                }
-            }
+            guard vlc.isLoaded else { return }
+            observedTime = vlc.currentTime
+            observedDuration = vlc.duration
+            observedPlaying = vlc.isPlaying
+            engineBuffering = vlc.state == .buffering || vlc.state == .opening
         case .apple:
-            if apple.isLoaded {
-                currentTime = apple.currentTime
-                duration = apple.duration
-                isPlaying = apple.isPlaying
-                if apple.player?.timeControlStatus == .playing {
-                    isBuffering = false
-                }
+            guard apple.isLoaded else { return }
+            observedTime = apple.currentTime
+            observedDuration = apple.duration
+            observedPlaying = apple.isPlaying
+            engineBuffering = apple.player?.timeControlStatus == .waitingToPlayAtSpecifiedRate
+        }
+        currentTime = observedTime
+        duration = observedDuration
+        isPlaying = observedPlaying
+
+        // الوقت المتقدم دليل تشغيل حتى لو بقيت حالة المحرك
+        // «تخزين مؤقت»؛ لا نعيد إظهار المؤشر فوق صورة تعمل.
+        let timeAdvancing = observedTime > lastObservedTime + 0.25
+        if timeAdvancing {
+            lastObservedTime = observedTime
+        }
+        if observedPlaying || timeAdvancing {
+            if !hasStartedPlaying {
+                handleReady()
             }
+            isBuffering = false
+        } else if engineBuffering && errorMessage == nil {
+            isBuffering = true
+            showControls = true
+            controlsTask?.cancel()
         }
         if !item.isLive, Date().timeIntervalSince(lastProgressSave) > 10 {
             saveProgress()
@@ -1034,12 +1172,25 @@ struct PlayerView: View {
         store.recordProgress(ref: item.ref, position: currentTime, duration: duration)
     }
 
+    private func toggleControls() {
+        if showControls {
+            // لا إخفاء أثناء التحميل أو الخطأ أو الإيقاف المؤقت:
+            // المستخدم يحتاج الإغلاق وتبديل المحرك في هذه الحالات.
+            guard isPlaying, !isBuffering, errorMessage == nil else { return }
+            controlsTask?.cancel()
+            withAnimation { showControls = false }
+        } else {
+            withAnimation { showControls = true }
+            scheduleControlsHide()
+        }
+    }
+
     private func scheduleControlsHide() {
         controlsTask?.cancel()
-        guard showControls else { return }
+        guard showControls, isPlaying, !isBuffering, errorMessage == nil else { return }
         controlsTask = Task {
             try? await Task.sleep(nanoseconds: 4_000_000_000)
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, isPlaying, !isBuffering, errorMessage == nil else { return }
             withAnimation { showControls = false }
         }
     }

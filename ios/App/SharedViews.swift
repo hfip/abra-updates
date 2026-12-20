@@ -1,24 +1,137 @@
+import CryptoKit
+import ImageIO
 import SwiftUI
+import UIKit
 
-/// صورة بعيدة مع بديل هادئ عند غيابها أو فشلها.
+/// محمّل صور بذاكرة وقرص وتصغير عند الفك. AsyncImage وحده
+/// يعيد تنزيل الملصقات والشعارات كاملة الحجم في كل تمرير،
+/// وهو سبب رئيسي لثقل القوائم الكبيرة. المهمة تُلغى تلقائياً
+/// من SwiftUI عند خروج الخلية من الشاشة عبر ‎.task(id:)‎.
+final class RemoteImageLoader: @unchecked Sendable {
+    static let shared = RemoteImageLoader()
+
+    private let memory = NSCache<NSString, UIImage>()
+    private let session: URLSession
+
+    private init() {
+        memory.countLimit = 300
+        memory.totalCostLimit = 64 * 1024 * 1024
+        let config = URLSessionConfiguration.default
+        config.timeoutIntervalForRequest = 20
+        config.requestCachePolicy = .returnCacheDataElseLoad
+        session = URLSession(configuration: config)
+    }
+
+    func image(for url: URL, maxPixelSize: Int) async throws -> UIImage {
+        let key = "\(url.absoluteString)|\(maxPixelSize)" as NSString
+        if let cached = memory.object(forKey: key) {
+            return cached
+        }
+        let diskURL = Self.diskURL(for: key as String)
+        if let data = try? Data(contentsOf: diskURL),
+           let image = UIImage(data: data) {
+            memory.setObject(image, forKey: key, cost: Self.cost(of: image))
+            return image
+        }
+        var request = URLRequest(url: url)
+        request.setValue("AbraOwnTV/1.0.1", forHTTPHeaderField: "User-Agent")
+        let (data, response) = try await session.data(for: request)
+        if let http = response as? HTTPURLResponse, http.statusCode != 200 {
+            throw URLError(.badServerResponse)
+        }
+        guard let image = Self.downsample(data: data, maxPixelSize: maxPixelSize) else {
+            throw URLError(.cannotDecodeContentData)
+        }
+        memory.setObject(image, forKey: key, cost: Self.cost(of: image))
+        if let jpeg = image.jpegData(compressionQuality: 0.82) {
+            try? FileManager.default.createDirectory(
+                at: diskURL.deletingLastPathComponent(),
+                withIntermediateDirectories: true
+            )
+            try? jpeg.write(to: diskURL, options: .atomic)
+        }
+        return image
+    }
+
+    private static func cost(of image: UIImage) -> Int {
+        Int(image.size.width * image.size.height * image.scale * image.scale * 4)
+    }
+
+    private static func diskURL(for key: String) -> URL {
+        let digest = SHA256.hash(data: Data(key.utf8))
+        let name = digest.map { String(format: "%02x", $0) }.joined()
+        let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        return base
+            .appendingPathComponent("AbraOwnTVImages", isDirectory: true)
+            .appendingPathComponent(name + ".jpg")
+    }
+
+    private static func downsample(data: Data, maxPixelSize: Int) -> UIImage? {
+        let options: [CFString: Any] = [
+            kCGImageSourceShouldCache: false
+        ]
+        guard let source = CGImageSourceCreateWithData(data as CFData, options as CFDictionary) else {
+            return nil
+        }
+        let thumbnailOptions: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: max(maxPixelSize, 64)
+        ]
+        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(
+            source, 0, thumbnailOptions as CFDictionary
+        ) else {
+            return nil
+        }
+        return UIImage(cgImage: cgImage, scale: 2, orientation: .up)
+    }
+}
+
+/// صورة بعيدة مخزنة ومصغرة مع بديل هادئ عند غيابها أو فشلها.
 struct RemoteImage: View {
     var urlString: String?
     var contentMode: ContentMode = .fill
+    var maxPixelSize: Int = 480
+
+    @State private var loadedImage: UIImage?
 
     var body: some View {
-        if let urlString, let url = URL(string: urlString) {
-            AsyncImage(url: url) { phase in
-                switch phase {
-                case .success(let image):
-                    image
-                        .resizable()
-                        .aspectRatio(contentMode: contentMode)
-                default:
-                    placeholder
-                }
+        Group {
+            if let loadedImage {
+                Image(uiImage: loadedImage)
+                    .resizable()
+                    .aspectRatio(contentMode: contentMode)
+            } else {
+                placeholder
             }
-        } else {
-            placeholder
+        }
+        .task(id: taskID) {
+            await load()
+        }
+    }
+
+    private var taskID: String {
+        "\(urlString ?? "")|\(maxPixelSize)"
+    }
+
+    private func load() async {
+        guard let urlString, let url = URL(string: urlString) else {
+            loadedImage = nil
+            return
+        }
+        do {
+            let image = try await RemoteImageLoader.shared.image(
+                for: url,
+                maxPixelSize: maxPixelSize
+            )
+            guard !Task.isCancelled else { return }
+            loadedImage = image
+        } catch {
+            if !Task.isCancelled {
+                loadedImage = nil
+            }
         }
     }
 
@@ -154,7 +267,7 @@ struct ChannelRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            RemoteImage(urlString: channel.logoURL, contentMode: .fit)
+            RemoteImage(urlString: channel.logoURL, contentMode: .fit, maxPixelSize: 192)
                 .frame(width: 56, height: 42)
                 .background(Theme.surface)
                 .clipShape(RoundedRectangle(cornerRadius: 8))

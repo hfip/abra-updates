@@ -84,10 +84,11 @@ struct HomeView: View {
 
     @ViewBuilder
     private var libraryContent: some View {
-        switch store.libraryState {
-        case .loading:
+        if store.libraryState == .loading
+            && store.channels.isEmpty && store.movies.isEmpty && store.series.isEmpty {
             LoadingView(title: "جارٍ تحميل قائمتك…")
-        case .failed(let message):
+        } else if case .failed(let message) = store.libraryState,
+                  store.channels.isEmpty && store.movies.isEmpty && store.series.isEmpty {
             StateView(
                 icon: "exclamationmark.triangle.fill",
                 title: "تعذّر تحميل القائمة",
@@ -95,7 +96,15 @@ struct HomeView: View {
                 retryTitle: "إعادة المحاولة",
                 retry: { Task { await store.reloadLibrary() } }
             )
-        case .idle, .loaded:
+        } else {
+            if store.isRefreshingLibrary {
+                HStack(spacing: 8) {
+                    ProgressView()
+                    Text("جارٍ تحديث قائمتك بالخلفية…")
+                        .font(.caption)
+                        .foregroundColor(Theme.textSecondary)
+                }
+            }
             continueRow
             favoritesRow
             livePreview

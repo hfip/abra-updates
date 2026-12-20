@@ -74,6 +74,21 @@ if ! otool -L "$APP_PATH/AbraOwnTV" | grep -q "@rpath/MobileVLCKit.framework/Mob
 fi
 echo "==> Verified: MobileVLCKit embedded and linked directly"
 
+# Verify actool actually compiled the app icon into Assets.car.
+# A missing/ignored AppIcon slot otherwise ships silently and the
+# home screen shows a blank icon.
+if [ ! -f "$APP_PATH/Assets.car" ]; then
+  echo "error: Assets.car missing from $APP_PATH" >&2
+  exit 1
+fi
+ASSET_INFO="$(xcrun assetutil --info "$APP_PATH/Assets.car")"
+echo "$ASSET_INFO" | head -n 80
+if ! echo "$ASSET_INFO" | grep -q "AppIcon"; then
+  echo "error: no AppIcon rendition found in Assets.car" >&2
+  exit 1
+fi
+echo "==> Verified: AppIcon rendition present in Assets.car"
+
 rm -rf build/Payload build/AbraOwnTV.ipa
 mkdir -p build/Payload
 cp -R "$APP_PATH" build/Payload/

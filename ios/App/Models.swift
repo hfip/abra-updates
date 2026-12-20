@@ -2,7 +2,7 @@ import Foundation
 
 // MARK: - القوائم
 
-enum PlaylistKind: String, Codable {
+enum PlaylistKind: String, Codable, Sendable {
     case xtream
     case m3uURL
     case m3uFile
@@ -10,7 +10,7 @@ enum PlaylistKind: String, Codable {
 
 /// قائمة أضافها المستخدم بنفسه. كلمة مرور Xtream ليست هنا:
 /// في Keychain فقط (انظر KeychainStore).
-struct Playlist: Identifiable, Codable, Equatable {
+struct Playlist: Identifiable, Codable, Equatable, Sendable {
     var id: UUID
     var name: String
     var kind: PlaylistKind
@@ -38,19 +38,19 @@ struct Playlist: Identifiable, Codable, Equatable {
 
 // MARK: - الكتالوج
 
-enum CatalogKind: String, Codable {
+enum CatalogKind: String, Codable, Sendable {
     case live
     case movie
     case series
 }
 
-struct Category: Identifiable, Equatable {
+struct Category: Identifiable, Equatable, Codable, Sendable {
     var id: String
     var name: String
     var kind: CatalogKind
 }
 
-struct Channel: Identifiable, Equatable {
+struct Channel: Identifiable, Equatable, Codable, Sendable {
     var id: String
     var playlistID: UUID
     var name: String
@@ -68,7 +68,7 @@ struct Channel: Identifiable, Equatable {
     var key: String { "\(playlistID.uuidString)|live|\(id)" }
 }
 
-struct MovieItem: Identifiable, Equatable {
+struct MovieItem: Identifiable, Equatable, Codable, Sendable {
     var id: String
     var playlistID: UUID
     var name: String
@@ -85,7 +85,7 @@ struct MovieItem: Identifiable, Equatable {
     var key: String { "\(playlistID.uuidString)|movie|\(id)" }
 }
 
-struct SeriesItem: Identifiable, Equatable {
+struct SeriesItem: Identifiable, Equatable, Codable, Sendable {
     var id: String
     var playlistID: UUID
     var name: String
@@ -101,7 +101,7 @@ struct SeriesItem: Identifiable, Equatable {
     var key: String { "\(playlistID.uuidString)|series|\(id)" }
 }
 
-struct EpisodeItem: Identifiable, Equatable {
+struct EpisodeItem: Identifiable, Equatable, Sendable {
     var id: String
     var playlistID: UUID
     var seriesKey: String
@@ -120,7 +120,7 @@ struct EpisodeItem: Identifiable, Equatable {
     }
 }
 
-struct EPGEntry: Identifiable, Equatable {
+struct EPGEntry: Identifiable, Equatable, Sendable {
     var id: String
     var title: String
     var description: String?

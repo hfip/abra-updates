@@ -4,7 +4,7 @@ import Foundation
 /// محلل M3U/M3U8: EXTINF مع tvg-logo وgroup-title وtvg-id.
 /// يتحمل أسطراً ناقصة وترتيب خصائص مختلفاً.
 enum M3UParser {
-    static func parse(text: String, playlistID: UUID) -> (categories: [Category], channels: [Channel]) {
+    nonisolated static func parse(text: String, playlistID: UUID) -> (categories: [Category], channels: [Channel]) {
         var channels: [Channel] = []
         var categoryNames: [String] = []
         var seenCategories = Set<String>()
@@ -80,10 +80,10 @@ enum M3UParser {
         return nil
     }
 
-    static func fetchText(url: URL) async throws -> String {
+    nonisolated static func fetchText(url: URL) async throws -> String {
         var request = URLRequest(url: url)
         request.timeoutInterval = 60
-        request.setValue("AbraOwnTV/1.0.0", forHTTPHeaderField: "User-Agent")
+        request.setValue("AbraOwnTV/1.0.1", forHTTPHeaderField: "User-Agent")
         let data: Data
         let response: URLResponse
         do {

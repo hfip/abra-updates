@@ -34,7 +34,7 @@ enum PlaylistError: LocalizedError {
 
 /// عميل Xtream Codes عبر player_api.php. فك متسامح: الحقول
 /// تصل نصاً أو رقماً، وبعض اللوحات ترجع كائنات بدل مصفوفات.
-struct XtreamClient {
+struct XtreamClient: Sendable {
     let playlist: Playlist
     let password: String
 
@@ -71,13 +71,13 @@ struct XtreamClient {
         return components?.url
     }
 
-    private func fetchJSON(action: String?, extra: [String: String] = [:]) async throws -> Any {
+    private nonisolated func fetchJSON(action: String?, extra: [String: String] = [:]) async throws -> Any {
         guard let url = apiURL(action: action, extra: extra) else {
             throw PlaylistError.invalidHost
         }
         var request = URLRequest(url: url)
         request.timeoutInterval = 60
-        request.setValue("AbraOwnTV/1.0.0", forHTTPHeaderField: "User-Agent")
+        request.setValue("AbraOwnTV/1.0.1", forHTTPHeaderField: "User-Agent")
         let data: Data
         let response: URLResponse
         do {
@@ -97,7 +97,7 @@ struct XtreamClient {
     }
 
     /// اختبار الاتصال وبيانات الاشتراك.
-    func testConnection() async throws -> String {
+    nonisolated func testConnection() async throws -> String {
         let root = try await fetchJSON(action: nil)
         guard let dict = Flex.dict(root),
               let userInfo = Flex.dict(dict["user_info"]) else {
@@ -122,7 +122,7 @@ struct XtreamClient {
         return parts.isEmpty ? "الاتصال ناجح." : parts.joined(separator: " · ")
     }
 
-    private func categories(action: String, kind: CatalogKind) async throws -> [Category] {
+    private nonisolated func categories(action: String, kind: CatalogKind) async throws -> [Category] {
         let root = try await fetchJSON(action: action)
         return Flex.array(root).compactMap { item in
             guard let id = Flex.string(item["category_id"]),
@@ -131,19 +131,19 @@ struct XtreamClient {
         }
     }
 
-    func liveCategories() async throws -> [Category] {
+    nonisolated func liveCategories() async throws -> [Category] {
         try await categories(action: "get_live_categories", kind: .live)
     }
 
-    func vodCategories() async throws -> [Category] {
+    nonisolated func vodCategories() async throws -> [Category] {
         try await categories(action: "get_vod_categories", kind: .movie)
     }
 
-    func seriesCategories() async throws -> [Category] {
+    nonisolated func seriesCategories() async throws -> [Category] {
         try await categories(action: "get_series_categories", kind: .series)
     }
 
-    func liveStreams() async throws -> [Channel] {
+    nonisolated func liveStreams() async throws -> [Channel] {
         let root = try await fetchJSON(action: "get_live_streams")
         return Flex.array(root).compactMap { item in
             guard let streamID = Flex.string(item["stream_id"]),
@@ -163,7 +163,7 @@ struct XtreamClient {
         }
     }
 
-    func vodStreams() async throws -> [MovieItem] {
+    nonisolated func vodStreams() async throws -> [MovieItem] {
         let root = try await fetchJSON(action: "get_vod_streams")
         return Flex.array(root).compactMap { item in
             guard let streamID = Flex.string(item["stream_id"]),
@@ -185,7 +185,7 @@ struct XtreamClient {
         }
     }
 
-    func seriesList() async throws -> [SeriesItem] {
+    nonisolated func seriesList() async throws -> [SeriesItem] {
         let root = try await fetchJSON(action: "get_series")
         return Flex.array(root).compactMap { item in
             guard let seriesID = Flex.string(item["series_id"]),
@@ -206,7 +206,7 @@ struct XtreamClient {
         }
     }
 
-    func seriesEpisodes(series: SeriesItem) async throws -> [EpisodeItem] {
+    nonisolated func seriesEpisodes(series: SeriesItem) async throws -> [EpisodeItem] {
         let root = try await fetchJSON(
             action: "get_series_info",
             extra: ["series_id": series.seriesID]
@@ -257,7 +257,7 @@ struct XtreamClient {
         )
     }
 
-    func shortEPG(streamID: String, limit: Int = 4) async throws -> [EPGEntry] {
+    nonisolated func shortEPG(streamID: String, limit: Int = 4) async throws -> [EPGEntry] {
         let root = try await fetchJSON(
             action: "get_short_epg",
             extra: ["stream_id": streamID, "limit": String(limit)]

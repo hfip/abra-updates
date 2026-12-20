@@ -94,10 +94,10 @@ struct CatalogGridView<Item: Identifiable>: View {
                 retry: { store.selectedTab = 4 }
             )
             Spacer()
-        } else if store.libraryState == .loading {
+        } else if store.libraryState == .loading && categories.isEmpty && displayed.isEmpty {
             LoadingView()
             Spacer()
-        } else if case .failed(let message) = store.libraryState {
+        } else if case .failed(let message) = store.libraryState, displayed.isEmpty {
             StateView(
                 icon: "exclamationmark.triangle.fill",
                 title: "تعذّر تحميل القائمة",
@@ -105,6 +105,9 @@ struct CatalogGridView<Item: Identifiable>: View {
                 retryTitle: "إعادة المحاولة",
                 retry: { Task { await store.reloadLibrary() } }
             )
+            Spacer()
+        } else if displayed.isEmpty && store.isRefreshingLibrary {
+            LoadingView()
             Spacer()
         } else if displayed.isEmpty {
             StateView(
@@ -118,6 +121,17 @@ struct CatalogGridView<Item: Identifiable>: View {
             )
             Spacer()
         } else {
+            if store.isRefreshingLibrary {
+                HStack(spacing: 8) {
+                    ProgressView()
+                    Text("جارٍ التحديث بالخلفية…")
+                        .font(.caption)
+                        .foregroundColor(Theme.textSecondary)
+                    Spacer()
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 6)
+            }
             ScrollView {
                 LazyVGrid(columns: columns, spacing: 16) {
                     ForEach(displayed) { item in
@@ -221,7 +235,7 @@ struct MovieDetailView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                RemoteImage(urlString: movie.posterURL)
+                RemoteImage(urlString: movie.posterURL, maxPixelSize: 900)
                     .frame(height: 320)
                     .frame(maxWidth: .infinity)
                     .clipShape(RoundedRectangle(cornerRadius: Theme.corner))
@@ -308,7 +322,7 @@ struct SeriesDetailView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                RemoteImage(urlString: series.posterURL)
+                RemoteImage(urlString: series.posterURL, maxPixelSize: 900)
                     .frame(height: 320)
                     .frame(maxWidth: .infinity)
                     .clipShape(RoundedRectangle(cornerRadius: Theme.corner))

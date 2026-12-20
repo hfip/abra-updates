@@ -151,12 +151,15 @@ struct SearchView: View {
         searchTask = Task {
             try? await Task.sleep(nanoseconds: 300_000_000)
             guard !Task.isCancelled else { return }
-            runLocalSearch(currentQuery)
+            await runLocalSearch(currentQuery)
+            guard !Task.isCancelled else { return }
             await runAddonSearch(currentQuery)
         }
     }
 
-    private func runLocalSearch(_ rawQuery: String) {
+    /// الفلترة بعيداً عن الخيط الرئيسي وبخروج مبكر عند بلوغ
+    /// السقف، حتى لا يعلق البحث في كتالوجات بعشرات الآلاف.
+    private func runLocalSearch(_ rawQuery: String) async {
         let normalized = ArabicSearch.normalize(rawQuery)
         guard !normalized.isEmpty else {
             channels = []
@@ -165,15 +168,46 @@ struct SearchView: View {
             addonMetas = []
             return
         }
-        channels = Array(store.channels.filter {
-            ArabicSearch.matches(normalizedName: $0.normalizedName, normalizedQuery: normalized)
-        }.prefix(50))
-        movies = Array(store.movies.filter {
-            ArabicSearch.matches(normalizedName: $0.normalizedName, normalizedQuery: normalized)
-        }.prefix(50))
-        seriesItems = Array(store.series.filter {
-            ArabicSearch.matches(normalizedName: $0.normalizedName, normalizedQuery: normalized)
-        }.prefix(50))
+        let allChannels = store.channels
+        let allMovies = store.movies
+        let allSeries = store.series
+        let result = await Task.detached(priority: .userInitiated) {
+            var foundChannels: [Channel] = []
+            for channel in allChannels {
+                if ArabicSearch.matches(
+                    normalizedName: channel.normalizedName,
+                    normalizedQuery: normalized
+                ) {
+                    foundChannels.append(channel)
+                    if foundChannels.count >= 50 { break }
+                }
+            }
+            var foundMovies: [MovieItem] = []
+            for movie in allMovies {
+                if ArabicSearch.matches(
+                    normalizedName: movie.normalizedName,
+                    normalizedQuery: normalized
+                ) {
+                    foundMovies.append(movie)
+                    if foundMovies.count >= 50 { break }
+                }
+            }
+            var foundSeries: [SeriesItem] = []
+            for item in allSeries {
+                if ArabicSearch.matches(
+                    normalizedName: item.normalizedName,
+                    normalizedQuery: normalized
+                ) {
+                    foundSeries.append(item)
+                    if foundSeries.count >= 50 { break }
+                }
+            }
+            return (foundChannels, foundMovies, foundSeries)
+        }.value
+        guard !Task.isCancelled else { return }
+        channels = result.0
+        movies = result.1
+        seriesItems = result.2
     }
 
     private func runAddonSearch(_ rawQuery: String) async {

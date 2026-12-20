@@ -11,6 +11,11 @@ final class AppStore: ObservableObject {
     @Published private(set) var playlists: [Playlist] = []
     @Published private(set) var activePlaylistID: UUID?
     @Published private(set) var libraryState: LoadState = .idle
+    /// تحديث خلفي مع بقاء المحتوى المخزن ظاهراً وقابلاً للاستخدام.
+    @Published private(set) var isRefreshingLibrary = false
+    @Published private(set) var liveSectionState: LoadState = .idle
+    @Published private(set) var vodSectionState: LoadState = .idle
+    @Published private(set) var seriesSectionState: LoadState = .idle
 
     // كتالوج القائمة النشطة (مرتب جاهز للعرض)
     @Published private(set) var liveCategories: [Category] = []
@@ -49,6 +54,8 @@ final class AppStore: ObservableObject {
     private var savedBalances: [String: Double] = [:]
 
     private let defaults = UserDefaults.standard
+    private var loadedPlaylistID: UUID?
+    private var reloadGeneration = 0
 
     init() {
         loadPersisted()
@@ -123,10 +130,14 @@ final class AppStore: ObservableObject {
         if playlist.kind == .xtream, let password {
             KeychainStore.setPassword(password, for: playlist.id)
         }
-        if activePlaylistID == nil {
+        let becameActive = activePlaylistID == nil
+        if becameActive {
             activePlaylistID = playlist.id
         }
         persistPlaylists()
+        if becameActive {
+            Task { await reloadLibrary() }
+        }
         ProblemLog.shared.log("قوائم", "أُضيفت قائمة \(playlist.kindTitle) على \(playlist.hostForDisplay)")
     }
 
@@ -144,6 +155,7 @@ final class AppStore: ObservableObject {
 
     func deletePlaylist(_ playlist: Playlist) {
         playlists.removeAll { $0.id == playlist.id }
+        CatalogCache.remove(for: playlist.id)
         KeychainStore.deletePassword(for: playlist.id)
         if playlist.kind == .m3uFile {
             try? FileManager.default.removeItem(at: Self.documentsURL(playlist.source))
@@ -159,7 +171,12 @@ final class AppStore: ObservableObject {
     }
 
     func setActivePlaylist(_ playlist: Playlist) {
-        guard activePlaylistID != playlist.id else { return }
+        guard activePlaylistID != playlist.id else {
+            if loadedPlaylistID != playlist.id {
+                Task { await reloadLibrary() }
+            }
+            return
+        }
         activePlaylistID = playlist.id
         persistPlaylists()
         Task { await reloadLibrary() }
@@ -181,6 +198,12 @@ final class AppStore: ObservableObject {
 
     // MARK: - تحميل الكتالوج
 
+    private var hasAnyContent: Bool {
+        !channels.isEmpty || !movies.isEmpty || !series.isEmpty
+            || !liveCategories.isEmpty || !vodCategories.isEmpty
+            || !seriesCategories.isEmpty
+    }
+
     private func clearLibrary() {
         liveCategories = []
         channels = []
@@ -193,40 +216,103 @@ final class AppStore: ObservableObject {
         seriesByCategory = [:]
         latestMovies = []
         latestSeries = []
+        loadedPlaylistID = nil
+        liveSectionState = .idle
+        vodSectionState = .idle
+        seriesSectionState = .idle
         libraryState = .idle
     }
 
+    /// تحميل تدريجي: المخزن القرصي يظهر فوراً، ثم تُنشر الفئات
+    /// فور وصولها، ثم كل قسم عند اكتماله، والتحديث كله في
+    /// الخلفية دون حجب المحتوى الظاهر. الطلبات الستة متوازية.
     func reloadLibrary() async {
         guard let playlist = activePlaylist else {
             clearLibrary()
             return
         }
-        libraryState = .loading
+        reloadGeneration += 1
+        let generation = reloadGeneration
+        func isCurrent() -> Bool {
+            generation == reloadGeneration && activePlaylistID == playlist.id
+        }
+        if loadedPlaylistID != playlist.id {
+            clearLibrary()
+        }
+        isRefreshingLibrary = true
+        defer {
+            if generation == reloadGeneration {
+                isRefreshingLibrary = false
+            }
+        }
+
+        if !hasAnyContent, let cached = await CatalogCache.load(for: playlist) {
+            guard isCurrent() else { return }
+            await applyCached(cached, playlist: playlist)
+            guard isCurrent() else { return }
+            libraryState = .loaded
+            liveSectionState = .loaded
+            vodSectionState = .loaded
+            seriesSectionState = .loaded
+            ProblemLog.shared.log(
+                "كتالوج",
+                "عُرض المخزن فوراً لقائمة \(playlist.hostForDisplay) والتحديث جارٍ بالخلفية"
+            )
+        }
+        if libraryState != .loaded {
+            libraryState = .loading
+        }
+        if liveCategories.isEmpty && channels.isEmpty { liveSectionState = .loading }
+        if vodCategories.isEmpty && movies.isEmpty { vodSectionState = .loading }
+        if seriesCategories.isEmpty && series.isEmpty { seriesSectionState = .loading }
+
         do {
             switch playlist.kind {
             case .xtream:
                 let client = xtreamClient(for: playlist)
-                async let liveCats = client.liveCategories()
-                async let liveStreams = client.liveStreams()
-                async let vodCats = client.vodCategories()
-                async let vodStreams = client.vodStreams()
-                async let seriesCats = client.seriesCategories()
-                async let seriesItems = client.seriesList()
+                async let liveCatsTask = client.liveCategories()
+                async let liveStreamsTask = client.liveStreams()
+                async let vodCatsTask = client.vodCategories()
+                async let vodStreamsTask = client.vodStreams()
+                async let seriesCatsTask = client.seriesCategories()
+                async let seriesTask = client.seriesList()
+
+                // الفئات أولاً في الواجهة، والبثات تُجلب بالتوازي أصلاً.
+                if let cats = try? await liveCatsTask {
+                    guard isCurrent() else { return }
+                    liveCategories = orderedCategories(cats, playlist: playlist, kind: .live)
+                }
+                if let cats = try? await vodCatsTask {
+                    guard isCurrent() else { return }
+                    vodCategories = orderedCategories(cats, playlist: playlist, kind: .movie)
+                }
+                if let cats = try? await seriesCatsTask {
+                    guard isCurrent() else { return }
+                    seriesCategories = orderedCategories(cats, playlist: playlist, kind: .series)
+                }
+
                 // البث أساسي؛ فشل الأفلام/المسلسلات عند بعض اللوحات
                 // لا يُسقط الكتالوج كله.
-                let lc = try await liveCats
-                let ch = try await liveStreams
-                let vc = (try? await vodCats) ?? []
-                let mv = (try? await vodStreams) ?? []
-                let sc = (try? await seriesCats) ?? []
-                let sr = (try? await seriesItems) ?? []
-                guard activePlaylistID == playlist.id else { return }
-                applyLibrary(
-                    playlist: playlist,
-                    liveCats: lc, channels: ch,
-                    vodCats: vc, movies: mv,
-                    seriesCats: sc, series: sr
-                )
+                let live = try await liveStreamsTask
+                guard isCurrent() else { return }
+                await applyChannels(live, playlist: playlist)
+                guard isCurrent() else { return }
+                liveSectionState = .loaded
+                libraryState = .loaded
+
+                if let items = try? await vodStreamsTask {
+                    guard isCurrent() else { return }
+                    await applyMovies(items, playlist: playlist)
+                    guard isCurrent() else { return }
+                }
+                vodSectionState = .loaded
+
+                if let items = try? await seriesTask {
+                    guard isCurrent() else { return }
+                    await applySeries(items, playlist: playlist)
+                    guard isCurrent() else { return }
+                }
+                seriesSectionState = .loaded
             case .m3uURL, .m3uFile:
                 let text: String
                 if playlist.kind == .m3uURL {
@@ -236,73 +322,146 @@ final class AppStore: ObservableObject {
                     text = try await M3UParser.fetchText(url: url)
                 } else {
                     let url = Self.documentsURL(playlist.source)
-                    guard let content = try? String(contentsOf: url, encoding: .utf8) else {
+                    let content = await Task.detached(priority: .userInitiated) {
+                        try? String(contentsOf: url, encoding: .utf8)
+                    }.value
+                    guard let content else {
                         throw PlaylistError.fileUnreadable
                     }
                     text = content
                 }
-                let parsed = M3UParser.parse(text: text, playlistID: playlist.id)
-                guard activePlaylistID == playlist.id else { return }
+                let playlistID = playlist.id
+                let parsed = await Task.detached(priority: .userInitiated) {
+                    M3UParser.parse(text: text, playlistID: playlistID)
+                }.value
+                guard isCurrent() else { return }
                 if parsed.channels.isEmpty { throw PlaylistError.emptyPlaylist }
-                applyLibrary(
-                    playlist: playlist,
-                    liveCats: parsed.categories, channels: parsed.channels,
-                    vodCats: [], movies: [],
-                    seriesCats: [], series: []
+                liveCategories = orderedCategories(
+                    parsed.categories, playlist: playlist, kind: .live
                 )
+                await applyChannels(parsed.channels, playlist: playlist)
+                guard isCurrent() else { return }
+                vodCategories = []
+                seriesCategories = []
+                await applyMovies([], playlist: playlist)
+                await applySeries([], playlist: playlist)
+                guard isCurrent() else { return }
+                liveSectionState = .loaded
+                vodSectionState = .loaded
+                seriesSectionState = .loaded
             }
+            guard isCurrent() else { return }
+            loadedPlaylistID = playlist.id
             libraryState = .loaded
+            saveCache(for: playlist)
             ProblemLog.shared.log(
                 "كتالوج",
                 "حُمّلت قائمة \(playlist.hostForDisplay): \(channels.count) قناة، \(movies.count) فيلم، \(series.count) مسلسل"
             )
         } catch {
-            guard activePlaylistID == playlist.id else { return }
+            guard isCurrent() else { return }
             let message = (error as? LocalizedError)?.errorDescription
                 ?? "تعذّر تحميل القائمة."
-            libraryState = .failed(message)
-            ProblemLog.shared.log("كتالوج", message)
+            if hasAnyContent {
+                // فشل التحديث لا يمحو المحتوى الظاهر من المخزن.
+                libraryState = .loaded
+                liveSectionState = .loaded
+                vodSectionState = .loaded
+                seriesSectionState = .loaded
+                ProblemLog.shared.log("كتالوج", "فشل التحديث وبقي المخزن ظاهراً: \(message)")
+            } else {
+                libraryState = .failed(message)
+                liveSectionState = .failed(message)
+                ProblemLog.shared.log("كتالوج", message)
+            }
         }
     }
 
-    private func applyLibrary(
-        playlist: Playlist,
-        liveCats: [Category], channels rawChannels: [Channel],
-        vodCats: [Category], movies rawMovies: [MovieItem],
-        seriesCats: [Category], series rawSeries: [SeriesItem]
-    ) {
-        liveCategories = orderedCategories(liveCats, playlist: playlist, kind: .live)
-        vodCategories = orderedCategories(vodCats, playlist: playlist, kind: .movie)
-        seriesCategories = orderedCategories(seriesCats, playlist: playlist, kind: .series)
-        channels = rawChannels
-        movies = rawMovies
-        series = rawSeries
-        rebuildGroupings(playlist: playlist)
-        latestMovies = Array(rawMovies.sorted { $0.addedAt > $1.addedAt }.prefix(30))
-        latestSeries = Array(rawSeries.sorted { $0.addedAt > $1.addedAt }.prefix(30))
+    private func applyCached(_ cached: CachedCatalog, playlist: Playlist) async {
+        liveCategories = orderedCategories(cached.liveCategories, playlist: playlist, kind: .live)
+        vodCategories = orderedCategories(cached.vodCategories, playlist: playlist, kind: .movie)
+        seriesCategories = orderedCategories(cached.seriesCategories, playlist: playlist, kind: .series)
+        await applyChannels(cached.channels, playlist: playlist)
+        await applyMovies(cached.movies, playlist: playlist)
+        await applySeries(cached.series, playlist: playlist)
+        loadedPlaylistID = playlist.id
     }
 
-    private func rebuildGroupings(playlist: Playlist) {
-        var byChannel: [String: [Channel]] = [:]
-        for channel in channels {
-            byChannel[channel.categoryID, default: []].append(channel)
-        }
-        for (categoryID, list) in byChannel {
-            byChannel[categoryID] = orderedChannels(list, playlist: playlist, categoryID: categoryID)
-        }
-        channelsByCategory = byChannel
+    private func saveCache(for playlist: Playlist) {
+        CatalogCache.save(
+            CachedCatalog(
+                playlistID: playlist.id,
+                sourceHash: CatalogCache.sourceHash(for: playlist),
+                savedAt: Date(),
+                liveCategories: liveCategories,
+                channels: channels,
+                vodCategories: vodCategories,
+                movies: movies,
+                seriesCategories: seriesCategories,
+                series: series
+            ),
+            for: playlist
+        )
+    }
 
-        var byMovie: [String: [MovieItem]] = [:]
-        for movie in movies {
-            byMovie[movie.categoryID, default: []].append(movie)
-        }
-        moviesByCategory = byMovie
+    // التجميع والفرز الثقيل بعيداً عن الخيط الرئيسي، والنشر
+    // دفعة واحدة لكل قسم عند جاهزيته.
 
-        var bySeries: [String: [SeriesItem]] = [:]
-        for item in series {
-            bySeries[item.categoryID, default: []].append(item)
+    private func applyChannels(_ raw: [Channel], playlist: Playlist) async {
+        let order = channelOrder
+        let playlistID = playlist.id
+        let grouped = await Task.detached(priority: .userInitiated) {
+            Self.groupChannels(raw, playlistID: playlistID, order: order)
+        }.value
+        guard activePlaylistID == playlist.id else { return }
+        channels = raw
+        channelsByCategory = grouped
+    }
+
+    private func applyMovies(_ raw: [MovieItem], playlist: Playlist) async {
+        let prepared = await Task.detached(priority: .userInitiated) {
+            (
+                grouped: Dictionary(grouping: raw, by: { $0.categoryID }),
+                latest: Array(raw.sorted { $0.addedAt > $1.addedAt }.prefix(30))
+            )
+        }.value
+        guard activePlaylistID == playlist.id else { return }
+        movies = raw
+        moviesByCategory = prepared.grouped
+        latestMovies = prepared.latest
+    }
+
+    private func applySeries(_ raw: [SeriesItem], playlist: Playlist) async {
+        let prepared = await Task.detached(priority: .userInitiated) {
+            (
+                grouped: Dictionary(grouping: raw, by: { $0.categoryID }),
+                latest: Array(raw.sorted { $0.addedAt > $1.addedAt }.prefix(30))
+            )
+        }.value
+        guard activePlaylistID == playlist.id else { return }
+        series = raw
+        seriesByCategory = prepared.grouped
+        latestSeries = prepared.latest
+    }
+
+    nonisolated private static func groupChannels(
+        _ raw: [Channel],
+        playlistID: UUID,
+        order: [String: [String]]
+    ) -> [String: [Channel]] {
+        var grouped = Dictionary(grouping: raw, by: { $0.categoryID })
+        for (categoryID, list) in grouped {
+            let key = "\(playlistID.uuidString)|\(categoryID)"
+            guard let ids = order[key], !ids.isEmpty else { continue }
+            let indexByID = Dictionary(
+                ids.enumerated().map { ($1, $0) },
+                uniquingKeysWith: { first, _ in first }
+            )
+            grouped[categoryID] = list.sorted {
+                (indexByID[$0.id] ?? Int.max) < (indexByID[$1.id] ?? Int.max)
+            }
         }
-        seriesByCategory = bySeries
+        return grouped
     }
 
     // MARK: - الترتيب المخصص
@@ -316,19 +475,6 @@ final class AppStore: ObservableObject {
         guard let order = categoryOrder[key], !order.isEmpty else { return categories }
         let indexByID = Dictionary(order.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
         return categories.sorted {
-            (indexByID[$0.id] ?? Int.max) < (indexByID[$1.id] ?? Int.max)
-        }
-    }
-
-    private func orderedChannels(
-        _ list: [Channel],
-        playlist: Playlist,
-        categoryID: String
-    ) -> [Channel] {
-        let key = "\(playlist.id.uuidString)|\(categoryID)"
-        guard let order = channelOrder[key], !order.isEmpty else { return list }
-        let indexByID = Dictionary(order.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
-        return list.sorted {
             (indexByID[$0.id] ?? Int.max) < (indexByID[$1.id] ?? Int.max)
         }
     }
@@ -572,13 +718,22 @@ final class AppStore: ObservableObject {
                 throw PlaylistError.invalidURL
             }
             let text = try await M3UParser.fetchText(url: url)
-            return M3UParser.parse(text: text, playlistID: playlist.id).channels
+            let playlistID = playlist.id
+            return await Task.detached(priority: .userInitiated) {
+                M3UParser.parse(text: text, playlistID: playlistID).channels
+            }.value
         case .m3uFile:
             let url = Self.documentsURL(playlist.source)
-            guard let text = try? String(contentsOf: url, encoding: .utf8) else {
+            let content = await Task.detached(priority: .userInitiated) {
+                try? String(contentsOf: url, encoding: .utf8)
+            }.value
+            guard let text = content else {
                 throw PlaylistError.fileUnreadable
             }
-            return M3UParser.parse(text: text, playlistID: playlist.id).channels
+            let playlistID = playlist.id
+            return await Task.detached(priority: .userInitiated) {
+                M3UParser.parse(text: text, playlistID: playlistID).channels
+            }.value
         }
     }
 

@@ -47,6 +47,10 @@ final class VLCPlayerWrapper: NSObject {
     private var didReportFailure = false
     private var readinessTimer: Timer?
     private var loadedURL: URL?
+    /// نية التشغيل: إن طُلب التشغيل قبل ربط سطح العرض (تبديل
+    /// محرك مثلاً) يُعاد إطلاقه فور الربط بدل بقاء التحميل معلقاً.
+    private var wantsPlay = false
+    private var lastLoggedState: VLCMediaPlayerState?
 
     var isPlaying: Bool { player?.isPlaying ?? false }
     var state: VLCMediaPlayerState { player?.state ?? .stopped }
@@ -96,21 +100,29 @@ final class VLCPlayerWrapper: NSObject {
         media.addOptions(options)
         player.media = media
         isLoaded = true
+        lastLoggedState = nil
+        ProblemLog.shared.log(
+            "VLC",
+            "تحميل من \(url.host ?? "مصدر") بذاكرة مؤقتة \(caching)ms وسطح \(pendingDrawable == nil ? "غير مربوط بعد" : "مربوط")"
+        )
         startReadinessTimer()
     }
 
     func play() {
         guard isLoaded else { return }
+        wantsPlay = true
         try? AVAudioSession.sharedInstance().setActive(true)
         ensurePlayer().play()
         applyPendingAudioDelay()
     }
 
     func pause() {
+        wantsPlay = false
         if let player, player.isPlaying { player.pause() }
     }
 
     func stop() {
+        wantsPlay = false
         stopReadinessTimer()
         if let player, isLoaded || player.media != nil {
             player.stop()
@@ -188,11 +200,23 @@ final class VLCPlayerWrapper: NSObject {
 
     func attach(to view: UIView?, force: Bool = false) {
         pendingDrawable = view
-        if let player, force || (player.drawable as? UIView) !== view {
+        guard let player else { return }
+        if force || (player.drawable as? UIView) !== view {
             if force, view != nil {
                 player.drawable = nil
             }
             player.drawable = view
+            if let view {
+                ProblemLog.shared.log(
+                    "VLC",
+                    "رُبط سطح العرض \(Int(view.bounds.width))×\(Int(view.bounds.height))"
+                )
+            }
+        }
+        // التشغيل طُلب قبل الربط أو توقف بسببه: أعد إطلاقه الآن.
+        if wantsPlay, isLoaded, view != nil, !player.isPlaying {
+            player.play()
+            applyPendingAudioDelay()
         }
     }
 
@@ -248,6 +272,10 @@ final class VLCPlayerWrapper: NSObject {
 
     fileprivate func handleStateChanged() {
         guard isLoaded, let player else { return }
+        if lastLoggedState != player.state {
+            lastLoggedState = player.state
+            ProblemLog.shared.log("VLC", "الحالة: \(player.state.rawValue)")
+        }
         switch player.state {
         case .playing:
             checkReadiness()

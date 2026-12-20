@@ -30,7 +30,7 @@ struct AddonClient {
     private static func fetchJSON(url: URL) async throws -> Any {
         var request = URLRequest(url: url)
         request.timeoutInterval = 30
-        request.setValue("AbraOwnTV/1.0.0", forHTTPHeaderField: "User-Agent")
+        request.setValue("AbraOwnTV/1.0.1", forHTTPHeaderField: "User-Agent")
         let data: Data
         let response: URLResponse
         do {
