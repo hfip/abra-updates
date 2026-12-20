@@ -18,10 +18,8 @@ jobs:
       - name: Install XcodeGen
         run: brew install xcodegen
 
-      - name: Install CocoaPods dependencies
-        working-directory: ios
-        run: pod install
-
+      # CocoaPods runs inside build_ipa.sh after xcodegen generates
+      # the Xcode project; pod install before that has no project.
       - name: Build unsigned IPA
         run: bash ios/scripts/build_ipa.sh
 
